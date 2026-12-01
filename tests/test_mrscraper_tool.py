@@ -24,7 +24,7 @@ PAGE_URL = "https://www.scrapethissite.com"
 BRAND_URL = "https://mrscraper.com"
 JSON_URL = "https://mrscraper.com/pricing"
 API = "https://api.mrscraper.com/"
-REMOVED = ("super", "proxy", "proxy_country", "wait_until", "return_cookie", "save_result", "token_cap", "action")
+REMOVED = ("super", "proxy", "proxy_country", "wait_until", "return_cookie", "save_result", "action")
 
 
 class Api:
@@ -89,7 +89,8 @@ def test_scrape_html_defaults(api, tools):
     request = api.sent()
     assert request.method == "GET"
     assert str(request.url) == (
-        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&maxAge=0&html=true&markdown=false&saveResult=true"
+        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&html=true&markdown=false&timeout=300"
+        "&warmStart=false&blockResources=false&saveResult=true&maxAge=0&screenshot=false"
     )
     assert request.content == b""
     assert api.deadlines == [330]
@@ -98,17 +99,19 @@ def test_scrape_html_defaults(api, tools):
 def test_scrape_markdown_defaults(api, tools):
     run(tools.scrape_markdown(PAGE_URL))
     assert str(api.sent().url) == (
-        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&maxAge=0"
-        "&markdown=true&html=false&screenshot=false&saveResult=true"
+        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&markdown=true&html=false&screenshot=false"
+        "&timeout=300&warmStart=false&blockResources=false&saveResult=true&maxAge=0"
     )
+    assert api.deadlines == [330]
 
 
 def test_get_screenshot_defaults(api, tools):
     run(tools.get_screenshot(PAGE_URL))
     assert str(api.sent().url) == (
-        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&screenshot=full&maxAge=0"
-        "&browserRendering=true&html=false&markdown=false&saveResult=true"
+        f"{API}?url=https%3A%2F%2Fwww.scrapethissite.com&screenshot=full&html=false&markdown=false"
+        "&browserRendering=true&timeout=300&saveResult=true&maxAge=0"
     )
+    assert api.deadlines == [330]
 
 
 def test_scrape_brand(api, tools):
@@ -122,46 +125,81 @@ def test_scrape_json_defaults(api, tools):
     request = api.sent()
     assert request.method == "GET"
     assert str(request.url) == (
-        f"{API}?url=https%3A%2F%2Fmrscraper.com%2Fpricing&html=true&screenshot=false&maxAge=0"
-        "&saveResult=true&agent=general"
+        f"{API}?url=https%3A%2F%2Fmrscraper.com%2Fpricing&prompt=Extract+all+data+as+complete+as+possible."
+        "&agent=general&html=true&timeout=300&warmStart=false&blockResources=false&saveResult=true"
+        "&maxAge=0&screenshot=false"
     )
+    assert api.deadlines == [330]
 
 
 def test_web_search_defaults(api, tools):
     run(tools.web_search("  mrscraper pricing  "))
-    assert str(api.sent().url) == f"{API}?action=websearch&query=mrscraper+pricing"
+    assert str(api.sent().url) == f"{API}?action=websearch&query=mrscraper+pricing&numResults=10"
     assert api.deadlines == [120]
 
 
-def test_none_means_not_set(api, tools):
-    """Open WebUI passes null from the model as None: the parameter is left out, or gets its default."""
+def test_none_sends_the_default_or_nothing(api, tools):
+    """Open WebUI passes null from the model as None: a parameter with a default sends it, others are left out."""
     run(
-        tools.scrape_json(
-            JSON_URL, prompt=None, html=None, screenshot=None, browser_rendering=None, timeout=None, max_age=None
+        tools.scrape_html(
+            PAGE_URL,
+            browser_rendering=None,
+            timeout=None,
+            warm_start=None,
+            block_resources=None,
+            wait_for_selector=None,
+            geo_code=None,
+            max_age=None,
+            max_retries=None,
+            screenshot=None,
+            token_cap=None,
+            cookies=None,
         )
     )
-    run(tools.get_screenshot(PAGE_URL, screenshot=None, max_age=None, geo_code=None))
+    run(
+        tools.scrape_json(
+            JSON_URL, prompt=None, html=None, browser_rendering=None, timeout=None, screenshot=None, token_cap=None
+        )
+    )
+    run(tools.get_screenshot(PAGE_URL, screenshot=None, max_age=None, geo_code=None, cookies=None))
     run(tools.web_search("mrscraper", country=None, num_results=None))
     assert [query(request) for request in api.requests] == [
         [
-            ("url", JSON_URL),
+            ("url", PAGE_URL),
             ("html", "true"),
-            ("screenshot", "false"),
-            ("maxAge", "0"),
+            ("markdown", "false"),
+            ("timeout", "300"),
+            ("warmStart", "false"),
+            ("blockResources", "false"),
             ("saveResult", "true"),
+            ("maxAge", "0"),
+            ("screenshot", "false"),
+        ],
+        [
+            ("url", JSON_URL),
+            ("prompt", "Extract all data as complete as possible."),
             ("agent", "general"),
+            ("html", "true"),
+            ("timeout", "300"),
+            ("warmStart", "false"),
+            ("blockResources", "false"),
+            ("saveResult", "true"),
+            ("maxAge", "0"),
+            ("screenshot", "false"),
         ],
         [
             ("url", PAGE_URL),
             ("screenshot", "full"),
-            ("maxAge", "0"),
-            ("browserRendering", "true"),
             ("html", "false"),
             ("markdown", "false"),
+            ("browserRendering", "true"),
+            ("timeout", "300"),
             ("saveResult", "true"),
+            ("maxAge", "0"),
         ],
-        [("action", "websearch"), ("query", "mrscraper")],
+        [("action", "websearch"), ("query", "mrscraper"), ("numResults", "10")],
     ]
+    assert api.deadlines == [330, 330, 330, 120]
 
 
 # Every input set: the query keeps the spec's order, and country codes go out in lowercase.
@@ -169,7 +207,7 @@ def test_scrape_html_all_inputs(api, tools):
     run(
         tools.scrape_html(
             PAGE_URL,
-            browser_rendering=False,
+            browser_rendering=True,
             timeout=330,
             warm_start=True,
             block_resources=True,
@@ -177,24 +215,30 @@ def test_scrape_html_all_inputs(api, tools):
             geo_code="GB",
             max_age=86400000,
             max_retries=0,
-            screenshot="1920x1080-75",
+            screenshot=True,
+            token_cap=5000,
+            cookies="session=abc123; theme=dark",
         )
     )
-    assert query(api.sent()) == [
+    request = api.sent()
+    assert query(request) == [
         ("url", PAGE_URL),
-        ("browserRendering", "false"),
+        ("html", "true"),
+        ("markdown", "false"),
+        ("browserRendering", "true"),
         ("timeout", "330"),
         ("warmStart", "true"),
         ("blockResources", "true"),
         ("waitForSelector", "#results"),
         ("geoCode", "gb"),
+        ("saveResult", "true"),
+        ("tokenCap", "5000"),
         ("maxAge", "86400000"),
         ("maxRetries", "0"),
-        ("screenshot", "1920x1080-75"),
-        ("html", "true"),
-        ("markdown", "false"),
-        ("saveResult", "true"),
+        ("screenshot", "true"),
+        ("cookies", "session=abc123; theme=dark"),
     ]
+    assert str(request.url).endswith("&screenshot=true&cookies=session%3Dabc123%3B+theme%3Ddark")
     assert api.deadlines == [360]
 
 
@@ -202,30 +246,34 @@ def test_scrape_markdown_all_inputs(api, tools):
     run(
         tools.scrape_markdown(
             PAGE_URL,
-            browser_rendering=True,
+            browser_rendering=False,
             timeout=120,
-            geo_code="ID",
-            warm_start=False,
-            block_resources=False,
+            warm_start=True,
+            block_resources=True,
             wait_for_selector="main",
+            geo_code="ID",
             max_age=3600000,
             max_retries=2,
+            token_cap=0,
+            cookies="cookie_name=value",
         )
     )
     assert query(api.sent()) == [
         ("url", PAGE_URL),
-        ("browserRendering", "true"),
-        ("timeout", "120"),
-        ("geoCode", "id"),
-        ("warmStart", "false"),
-        ("blockResources", "false"),
-        ("waitForSelector", "main"),
-        ("maxAge", "3600000"),
-        ("maxRetries", "2"),
         ("markdown", "true"),
         ("html", "false"),
         ("screenshot", "false"),
+        ("browserRendering", "true"),
+        ("timeout", "120"),
+        ("warmStart", "true"),
+        ("blockResources", "true"),
+        ("waitForSelector", "main"),
+        ("geoCode", "id"),
         ("saveResult", "true"),
+        ("tokenCap", "0"),
+        ("maxAge", "3600000"),
+        ("maxRetries", "2"),
+        ("cookies", "cookie_name=value"),
     ]
     assert api.deadlines == [150]
 
@@ -234,26 +282,30 @@ def test_get_screenshot_all_inputs(api, tools):
     run(
         tools.get_screenshot(
             PAGE_URL,
-            screenshot="1280x800",
+            screenshot="1920x1080-75",
             timeout=60,
-            geo_code="us",
             wait_for_selector=".chart",
+            geo_code="US",
             max_age=0,
             max_retries=1,
+            token_cap=20,
+            cookies="session=abc123",
         )
     )
     assert query(api.sent()) == [
         ("url", PAGE_URL),
-        ("screenshot", "1280x800"),
-        ("timeout", "60"),
-        ("geoCode", "us"),
-        ("waitForSelector", ".chart"),
-        ("maxAge", "0"),
-        ("maxRetries", "1"),
-        ("browserRendering", "true"),
+        ("screenshot", "1920x1080-75"),
         ("html", "false"),
         ("markdown", "false"),
+        ("browserRendering", "true"),
+        ("timeout", "60"),
+        ("waitForSelector", ".chart"),
+        ("geoCode", "us"),
         ("saveResult", "true"),
+        ("tokenCap", "20"),
+        ("maxAge", "0"),
+        ("maxRetries", "1"),
+        ("cookies", "session=abc123"),
     ]
     assert api.deadlines == [90]
 
@@ -264,32 +316,34 @@ def test_scrape_json_all_inputs(api, tools):
             JSON_URL,
             prompt="Extract each plan with name and price.",
             html=False,
-            screenshot=True,
             browser_rendering=True,
-            wait_for_selector="#pricing",
+            timeout=200,
             warm_start=True,
             block_resources=True,
-            timeout=200,
+            wait_for_selector="#pricing",
             geo_code="SG",
             max_age=1000,
             max_retries=3,
+            screenshot=True,
+            token_cap=100,
         )
     )
     assert query(api.sent()) == [
         ("url", JSON_URL),
         ("prompt", "Extract each plan with name and price."),
+        ("agent", "general"),
         ("html", "false"),
-        ("screenshot", "true"),
         ("browserRendering", "true"),
-        ("waitForSelector", "#pricing"),
+        ("timeout", "200"),
         ("warmStart", "true"),
         ("blockResources", "true"),
-        ("timeout", "200"),
+        ("waitForSelector", "#pricing"),
         ("geoCode", "sg"),
+        ("saveResult", "true"),
+        ("tokenCap", "100"),
         ("maxAge", "1000"),
         ("maxRetries", "3"),
-        ("saveResult", "true"),
-        ("agent", "general"),
+        ("screenshot", "true"),
     ]
     assert api.deadlines == [230]
 
@@ -299,17 +353,52 @@ def test_web_search_all_inputs(api, tools):
     assert query(api.sent()) == [("action", "websearch"), ("query", "mrscraper"), ("country", "id"), ("numResults", "20")]
 
 
+@pytest.mark.parametrize(
+    ("function", "url", "kwargs", "expected"),
+    [
+        ("scrape_html", PAGE_URL, {}, None),
+        ("scrape_html", PAGE_URL, {"browser_rendering": False}, "false"),
+        ("scrape_html", PAGE_URL, {"browser_rendering": True}, "true"),
+        ("scrape_html", PAGE_URL, {"screenshot": False, "browser_rendering": False}, "false"),
+        ("scrape_html", PAGE_URL, {"screenshot": True}, "true"),
+        ("scrape_html", PAGE_URL, {"screenshot": True, "browser_rendering": False}, "true"),
+        ("scrape_html", PAGE_URL, {"wait_for_selector": "#results"}, "true"),
+        ("scrape_html", PAGE_URL, {"wait_for_selector": "#results", "browser_rendering": False}, "true"),
+        ("scrape_markdown", PAGE_URL, {}, None),
+        ("scrape_markdown", PAGE_URL, {"browser_rendering": False}, "false"),
+        ("scrape_markdown", PAGE_URL, {"wait_for_selector": "main", "browser_rendering": False}, "true"),
+        ("scrape_json", JSON_URL, {}, None),
+        ("scrape_json", JSON_URL, {"screenshot": True}, None),
+        ("scrape_json", JSON_URL, {"browser_rendering": False}, "false"),
+        ("scrape_json", JSON_URL, {"wait_for_selector": "#pricing", "browser_rendering": False}, "true"),
+    ],
+)
+def test_browser_rendering_is_sent_as_set_and_forced_when_needed(api, tools, function, url, kwargs, expected):
+    run(getattr(tools, function)(url, **kwargs))
+    assert dict(query(api.sent())).get("browserRendering") == expected
+
+
 def test_scrape_json_switches_to_post_above_8000_characters(api, tools):
-    fixed = f"{API}?url=https%3A%2F%2Fmrscraper.com%2Fpricing&prompt=&html=true&screenshot=false&maxAge=0&saveResult=true&agent=general"
+    fixed = (
+        f"{API}?url=https%3A%2F%2Fmrscraper.com%2Fpricing&prompt=&agent=general&html=true&timeout=300"
+        "&warmStart=false&blockResources=false&saveResult=true&maxAge=0&screenshot=false"
+    )
     longest = "x" * (8000 - len(fixed))
     run(tools.scrape_json(JSON_URL, prompt=longest))
     run(tools.scrape_json(JSON_URL, prompt=longest + "x"))
-    get, post = api.requests
+    run(tools.scrape_json(JSON_URL, prompt=longest + "x", wait_for_selector="#pricing", token_cap=50))
+    get, post, post_with_options = api.requests
     assert (get.method, len(str(get.url))) == ("GET", 8000)
     assert post.method == "POST"
-    assert str(post.url) == f"{API}?html=true&screenshot=false&maxAge=0&saveResult=true"
+    assert str(post.url) == (
+        f"{API}?html=true&timeout=300&warmStart=false&blockResources=false&saveResult=true&maxAge=0&screenshot=false"
+    )
     assert json.loads(post.content) == {"url": JSON_URL, "prompt": longest + "x", "agent": "general"}
     assert post.headers["content-type"] == "application/json"
+    assert str(post_with_options.url) == (
+        f"{API}?html=true&browserRendering=true&timeout=300&warmStart=false&blockResources=false"
+        "&waitForSelector=%23pricing&saveResult=true&tokenCap=50&maxAge=0&screenshot=false"
+    )
 
 
 @pytest.mark.parametrize(
@@ -319,22 +408,36 @@ def test_scrape_json_switches_to_post_above_8000_characters(api, tools):
         ("scrape_html", {"url": PAGE_URL, "timeout": 0}),
         ("scrape_html", {"url": PAGE_URL, "timeout": 331}),
         ("scrape_html", {"url": PAGE_URL, "timeout": True}),
+        ("scrape_html", {"url": PAGE_URL, "warm_start": "true"}),
+        ("scrape_html", {"url": PAGE_URL, "block_resources": 1}),
         ("scrape_html", {"url": PAGE_URL, "geo_code": "usa"}),
         ("scrape_html", {"url": PAGE_URL, "max_age": -1}),
         ("scrape_html", {"url": PAGE_URL, "max_age": 604800001}),
         ("scrape_html", {"url": PAGE_URL, "max_retries": -1}),
         ("scrape_html", {"url": PAGE_URL, "browser_rendering": "true"}),
+        ("scrape_html", {"url": PAGE_URL, "browser_rendering": "true", "screenshot": True}),
         ("scrape_html", {"url": PAGE_URL, "wait_for_selector": "  "}),
         ("scrape_html", {"url": PAGE_URL, "wait_for_selector": "x" * 501}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "viewport"}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "99x800"}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "1280x3841"}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "12800x800"}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "1280x800-24"}),
-        ("scrape_html", {"url": PAGE_URL, "screenshot": "1280x800-301"}),
+        ("scrape_html", {"url": PAGE_URL, "screenshot": "full"}),
+        ("scrape_html", {"url": PAGE_URL, "token_cap": -1}),
+        ("scrape_html", {"url": PAGE_URL, "token_cap": 1.5}),
+        ("scrape_html", {"url": PAGE_URL, "token_cap": "100"}),
+        ("scrape_html", {"url": PAGE_URL, "cookies": ""}),
+        ("scrape_html", {"url": PAGE_URL, "cookies": {"session": "abc123"}}),
+        ("scrape_markdown", {"url": PAGE_URL, "cookies": ""}),
         ("get_screenshot", {"url": PAGE_URL, "screenshot": "FULL"}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": True}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": "99x800"}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": "1280x3841"}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": "12800x800"}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": "1280x800-24"}),
+        ("get_screenshot", {"url": PAGE_URL, "screenshot": "1280x800-301"}),
+        ("get_screenshot", {"url": PAGE_URL, "token_cap": -1}),
+        ("scrape_json", {"url": JSON_URL, "prompt": ""}),
         ("scrape_json", {"url": JSON_URL, "prompt": "   "}),
         ("scrape_json", {"url": JSON_URL, "html": "false"}),
+        ("scrape_json", {"url": JSON_URL, "screenshot": "full"}),
+        ("scrape_json", {"url": JSON_URL, "token_cap": -1}),
         ("web_search", {"query": "   "}),
         ("web_search", {"query": "x" * 1001}),
         ("web_search", {"query": "mrscraper", "country": "usa"}),
@@ -349,149 +452,153 @@ def test_invalid_inputs_raise_before_any_request(api, tools, function, kwargs):
 
 
 def test_range_limits_are_accepted(api, tools):
-    run(tools.scrape_html(PAGE_URL, timeout=1, max_age=604800000, wait_for_selector="x" * 500, screenshot="100x100-25"))
+    run(tools.scrape_html(PAGE_URL, timeout=1, max_age=604800000, wait_for_selector="x" * 500, token_cap=0, cookies="a=b"))
+    run(tools.get_screenshot(PAGE_URL, screenshot="100x100-25"))
     run(tools.get_screenshot(PAGE_URL, screenshot="3840x3840-300"))
     run(tools.web_search("x" * 1000, num_results=100))
-    assert len(api.requests) == 3
+    assert len(api.requests) == 4
 
 
-# Parameter names and descriptions from MrScraper's integration parameter spec (2026-11-24).
+# Parameter names and descriptions from MrScraper's Standard Service Reference v1.3 (2026-11-30),
+# with the parameter names they mention in snake_case.
 DESCRIPTIONS = {
-    "url": "URL of the page to scrape. Must include the protocol (https://).",
+    "url": "Absolute HTTP or HTTPS URL of the page to process.",
     "browser_rendering": (
-        "Controls whether the page is loaded in a browser. Leave it out to load the page without a browser"
-        " first and switch to a browser automatically if the request is blocked. Set true to always load the"
-        " page in a browser, which JavaScript-heavy sites, SPAs, and pages that load content dynamically need."
-        " Set false to never use a browser."
+        "Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try"
+        " without a browser first and switch automatically if blocked. wait_for_selector forces true."
     ),
     "timeout": (
-        "Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for"
-        " slow or complex pages. Defaults to 300."
+        "Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or"
+        " complex pages."
     ),
-    "warm_start": (
-        "Opens the site's home page first to warm the session before loading the target URL. Useful for"
-        " sites that expect a normal browsing session before deeper pages."
-    ),
+    "warm_start": "Warm up session before going directly to the target URL.",
     "block_resources": (
-        "Blocks images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage."
+        "Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage."
     ),
     "wait_for_selector": (
-        "Waits until a specific CSS selector or text appears on the page before returning it, such as"
-        " #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page"
-        " load."
+        "Pause until a specific CSS selector or text appears on the page. Useful for content that loads"
+        " asynchronously after the initial page load. Requires a rendered page. Setting this parameter"
+        " automatically forces browser_rendering to true."
     ),
-    "geo_code": "Two-letter country code to load the page from, such as us or gb. Defaults to the United States.",
+    "geo_code": "Two-letter country code to load the page from, sent in lowercase.",
     "max_age": (
-        "Serves a cached result of the same request when it is newer than this age, in milliseconds, such as"
-        " 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result"
-        " costs the same tokens as the original scrape."
+        "Return a cached result of the same request when it is newer than the selected age. Set to 0 to always"
+        " fetch fresh results. A cached result costs the same tokens as the original scrape."
     ),
-    "max_retries": "Maximum number of retries for the request. Omit for no limit.",
-    "query": "The search query, from 1 to 1000 characters.",
-    "country": "Two-letter country code to run the search from. Defaults to the United States.",
-    "num_results": "How many results to return, from 10 to 100. The search may return fewer. Defaults to 10.",
+    "max_retries": "Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.",
+    "token_cap": (
+        "Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so"
+        " the total tokens for a single run stay at or below the value you set. Omit for no limit."
+    ),
+    "cookies": (
+        "Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for"
+        " pages behind a login session. The gateway sends them as the Cookie header and never forwards the"
+        " parameter itself. A standard Cookie request header works too; this parameter wins when both are"
+        " sent. Requests with cookies skip the result cache."
+    ),
+    "prompt": (
+        "Describe the data shape you want back (e.g. fields like title, price, rating). This prompt only parses"
+        " the scraped content. It cannot instruct the scraper flow itself."
+    ),
+    "html": "Whether to include the page HTML in the response.",
+    "query": "Search query text, trimmed before sending, containing 1 to 1000 characters.",
+    "country": "Two-letter country code to search from, sent in lowercase.",
+    "num_results": (
+        "Number of search results to request, as an integer from 10 to 100. Fewer results may be returned."
+    ),
 }
 SCREENSHOT_DESCRIPTIONS = {
     "scrape_html": (
-        "Also captures a screenshot of the rendered page as a base64-encoded PNG: full captures the entire"
-        " scroll height, top captures the first viewport, and <width>x<height> sets the viewport size in"
-        " pixels with an optional -<zoom> percent, such as 1280x800 or 1920x1080-75. Width and height range"
-        " from 100 to 3840, zoom from 25 to 300. Setting it forces browser rendering. Leave it out for no"
-        " screenshot."
+        "Capture a screenshot too (forces browser rendering). Set to true to include a screenshot, or false"
+        " (default) for none."
     ),
     "get_screenshot": (
-        "Screenshot area: full captures the entire scroll height (the default), top captures the first"
-        " viewport, and <width>x<height> sets the viewport size in pixels with an optional -<zoom> percent,"
-        " such as 1280x800 or 1920x1080-75. Width and height range from 100 to 3840, zoom from 25 to 300."
-        " The image is a base64-encoded PNG."
+        "full (default) captures the entire scroll height, top captures the first viewport, or a custom size"
+        " WIDTHxHEIGHT with optional -ZOOM, e.g. 1280x800 or 1920x1080-75. Width/height 100 to 3840, zoom 25"
+        " to 300."
     ),
-    "scrape_json": (
-        "Captures a screenshot of the rendered page as a base64-encoded image. Useful for verifying what the"
-        " scraper actually saw. Off by default."
-    ),
+    "scrape_json": "Whether to include a base64 screenshot in the response.",
 }
-JSON_DESCRIPTIONS = {
-    "prompt": (
-        "Description of the data shape you want back, for example fields like title, price, and rating. The"
-        " prompt only parses the scraped content; it cannot instruct the scraper itself. To shape the output"
-        " with a JSON schema, append it to the prompt as a Json Schema: section. Defaults to \"Extract all"
-        ' data as complete as possible."'
-    ),
-    "html": "Returns the raw HTML of the scraped page in the response. On by default; set false to leave it out.",
-}
+REQUIRED = inspect.Parameter.empty
 FUNCTIONS = {
-    "status": ("Return the raw account status API response without summarizing, redacting body fields, or adding calculated fields.", {}),
+    "status": (
+        "Return the raw account status API response without summarizing, redacting body fields, or adding"
+        " calculated fields.",
+        {},
+    ),
     "scrape_html": (
-        "Retrieve the raw HTML of a page. Browser rendering and a screenshot are optional.",
+        "Retrieve the raw HTML of a page. Browser rendering is optional.",
         {
-            "url": inspect.Parameter.empty,
+            "url": REQUIRED,
             "browser_rendering": None,
-            "timeout": None,
-            "warm_start": None,
-            "block_resources": None,
+            "timeout": 300,
+            "warm_start": False,
+            "block_resources": False,
             "wait_for_selector": None,
             "geo_code": None,
             "max_age": 0,
             "max_retries": None,
-            "screenshot": None,
+            "screenshot": False,
+            "token_cap": None,
+            "cookies": None,
         },
     ),
     "scrape_markdown": (
-        "Retrieve a page as Markdown. Browser rendering is optional.",
+        "Retrieve a page as clean Markdown. Browser rendering is optional.",
         {
-            "url": inspect.Parameter.empty,
+            "url": REQUIRED,
             "browser_rendering": None,
-            "timeout": None,
-            "geo_code": None,
-            "warm_start": None,
-            "block_resources": None,
+            "timeout": 300,
+            "warm_start": False,
+            "block_resources": False,
             "wait_for_selector": None,
+            "geo_code": None,
             "max_age": 0,
             "max_retries": None,
+            "token_cap": None,
+            "cookies": None,
         },
     ),
     "get_screenshot": (
-        (
-            "Capture a base64 PNG screenshot of the full page, the top viewport, or a custom viewport size."
-            " Browser rendering is always enabled."
-        ),
+        "Capture a base64 PNG screenshot of the full page, the first viewport, or a custom viewport. Browser"
+        " rendering is always enabled.",
         {
-            "url": inspect.Parameter.empty,
+            "url": REQUIRED,
             "screenshot": "full",
-            "timeout": None,
-            "geo_code": None,
+            "timeout": 300,
             "wait_for_selector": None,
+            "geo_code": None,
             "max_age": 0,
             "max_retries": None,
+            "token_cap": None,
+            "cookies": None,
         },
     ),
     "scrape_brand": (
         "Extract a website's colors, typography, logos, and social links as JSON.",
-        {"url": inspect.Parameter.empty},
+        {"url": REQUIRED},
     ),
     "scrape_json": (
-        (
-            "Extract structured JSON from a page using a natural-language prompt. Append Json Schema: and a"
-            " JSON schema to shape the output."
-        ),
+        "Extract structured JSON from a page using a natural-language prompt.",
         {
-            "url": inspect.Parameter.empty,
-            "prompt": None,
+            "url": REQUIRED,
+            "prompt": "Extract all data as complete as possible.",
             "html": True,
-            "screenshot": False,
             "browser_rendering": None,
+            "timeout": 300,
+            "warm_start": False,
+            "block_resources": False,
             "wait_for_selector": None,
-            "warm_start": None,
-            "block_resources": None,
-            "timeout": None,
             "geo_code": None,
             "max_age": 0,
             "max_retries": None,
+            "screenshot": False,
+            "token_cap": None,
         },
     ),
     "web_search": (
         "Search the web and return ranked results with titles, URLs, descriptions, and sources.",
-        {"query": inspect.Parameter.empty, "country": None, "num_results": None},
+        {"query": REQUIRED, "country": None, "num_results": 10},
     ),
 }
 
@@ -513,7 +620,7 @@ def test_signature_and_docstring_follow_the_spec(name):
     # Open WebUI 0.6.11 reads each ":param name: description" from a single line.
     documented = dict(re.match(r":param (\w+):\s*(.+)", line).groups() for line in lines[1:])
     assert list(documented) == list(defaults)
-    expected = {**DESCRIPTIONS, **JSON_DESCRIPTIONS, "screenshot": SCREENSHOT_DESCRIPTIONS.get(name)}
+    expected = {**DESCRIPTIONS, "screenshot": SCREENSHOT_DESCRIPTIONS.get(name)}
     assert documented == {key: expected[key] for key in documented}
 
 
