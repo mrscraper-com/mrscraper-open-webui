@@ -5,7 +5,7 @@ author_url: https://mrscraper.com
 git_url: https://github.com/mrscraper-com/mrscraper-open-webui
 description: Retrieve public web pages as Markdown or HTML, search the web, and check MrScraper account usage.
 required_open_webui_version: 0.6.11
-version: 0.4.0
+version: 0.5.0
 licence: MIT
 """
 
@@ -20,16 +20,16 @@ from pydantic import BaseModel, Field
 
 EventEmitter = Optional[Callable[[dict], Awaitable[None]]]
 
-# Inputs follow MrScraper's API docs and integration parameter spec, like MrScraper MCP server 0.6.0:
-# an optional parameter left as None is not sent, so the API's default applies. Headers, deadlines,
-# and the response envelope match the MCP server's src/http.ts.
+# Inputs follow MrScraper's Standard Service Reference v1.3 (2026-11-30), like MrScraper MCP server 0.7.0:
+# a parameter with a default is always sent (None, the model's null, sends the default), and one without
+# a default is sent only when set. Headers, deadlines, and the response envelope match the MCP server's
+# src/http.ts.
 SCRAPER_API_URL = "https://api.mrscraper.com/"
 ACCOUNT_URL = "https://api.app.mrscraper.com/api/v1/subscription-accounts"
 MAX_GET_URL_LENGTH = 8000
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_AGE_MS = 604_800_000
-# The page timeout the API applies when none is set; the HTTP deadline adds 30 seconds.
-DEFAULT_PAGE_TIMEOUT = 300
+DEFAULT_PROMPT = "Extract all data as complete as possible."
 SCREENSHOT_AREA = re.compile(r"full|top|([0-9]{3,4})x([0-9]{3,4})(?:-([0-9]{2,3}))?")
 KEY_HELP = "Set api_key in this tool's Valves to a key from https://app.mrscraper.com/api-tokens."
 
@@ -166,8 +166,23 @@ def _page_url(value: Any) -> str:
     return value
 
 
-def _page_deadline(timeout: Optional[int]) -> int:
-    return (DEFAULT_PAGE_TIMEOUT if timeout is None else timeout) + 30
+def _page_deadline(timeout: int) -> int:
+    return timeout + 30
+
+
+def _browser_rendering(value: Any, forced: bool) -> Optional[bool]:
+    """browser_rendering as set, or True when the request needs a rendered page (wait_for_selector, a screenshot)."""
+    value = _boolean("browser_rendering", value)
+    return True if forced else value
+
+
+def _cookies(value: Any) -> Optional[str]:
+    """A non-empty string, sent as given."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ValueError("cookies must be a non-empty string")
+    return value
 
 
 def _form(value: Any) -> str:
@@ -354,43 +369,51 @@ class Tools:
         self,
         url: str,
         browser_rendering: Optional[bool] = None,
-        timeout: Optional[int] = None,
-        warm_start: Optional[bool] = None,
-        block_resources: Optional[bool] = None,
+        timeout: int = 300,
+        warm_start: bool = False,
+        block_resources: bool = False,
         wait_for_selector: Optional[str] = None,
         geo_code: Optional[str] = None,
         max_age: int = 0,
         max_retries: Optional[int] = None,
-        screenshot: Optional[str] = None,
+        screenshot: bool = False,
+        token_cap: Optional[int] = None,
+        cookies: Optional[str] = None,
         __event_emitter__: EventEmitter = None,
     ) -> str:
-        """Retrieve the raw HTML of a page. Browser rendering and a screenshot are optional.
-        :param url: URL of the page to scrape. Must include the protocol (https://).
-        :param browser_rendering: Controls whether the page is loaded in a browser. Leave it out to load the page without a browser first and switch to a browser automatically if the request is blocked. Set true to always load the page in a browser, which JavaScript-heavy sites, SPAs, and pages that load content dynamically need. Set false to never use a browser.
-        :param timeout: Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for slow or complex pages. Defaults to 300.
-        :param warm_start: Opens the site's home page first to warm the session before loading the target URL. Useful for sites that expect a normal browsing session before deeper pages.
-        :param block_resources: Blocks images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
-        :param wait_for_selector: Waits until a specific CSS selector or text appears on the page before returning it, such as #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page load.
-        :param geo_code: Two-letter country code to load the page from, such as us or gb. Defaults to the United States.
-        :param max_age: Serves a cached result of the same request when it is newer than this age, in milliseconds, such as 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result costs the same tokens as the original scrape.
-        :param max_retries: Maximum number of retries for the request. Omit for no limit.
-        :param screenshot: Also captures a screenshot of the rendered page as a base64-encoded PNG: full captures the entire scroll height, top captures the first viewport, and <width>x<height> sets the viewport size in pixels with an optional -<zoom> percent, such as 1280x800 or 1920x1080-75. Width and height range from 100 to 3840, zoom from 25 to 300. Setting it forces browser rendering. Leave it out for no screenshot.
+        """Retrieve the raw HTML of a page. Browser rendering is optional.
+        :param url: Absolute HTTP or HTTPS URL of the page to process.
+        :param browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. wait_for_selector forces true.
+        :param timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+        :param warm_start: Warm up session before going directly to the target URL.
+        :param block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+        :param wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browser_rendering to true.
+        :param geo_code: Two-letter country code to load the page from, sent in lowercase.
+        :param max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+        :param max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+        :param screenshot: Capture a screenshot too (forces browser rendering). Set to true to include a screenshot, or false (default) for none.
+        :param token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+        :param cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
         """
-        timeout = _integer("timeout", timeout, 1, 330)
+        timeout = _integer("timeout", timeout, 1, 330, default=300)
+        selector = _text("wait_for_selector", wait_for_selector, 500)
+        screenshot = _boolean("screenshot", screenshot, default=False)
         params = {
             "url": _page_url(url),
-            "browserRendering": _boolean("browser_rendering", browser_rendering),
-            "timeout": timeout,
-            "warmStart": _boolean("warm_start", warm_start),
-            "blockResources": _boolean("block_resources", block_resources),
-            "waitForSelector": _text("wait_for_selector", wait_for_selector, 500),
-            "geoCode": _country("geo_code", geo_code),
-            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
-            "maxRetries": _integer("max_retries", max_retries, 0),
-            "screenshot": _screenshot(screenshot),
             "html": True,
             "markdown": False,
+            "browserRendering": _browser_rendering(browser_rendering, selector is not None or screenshot),
+            "timeout": timeout,
+            "warmStart": _boolean("warm_start", warm_start, default=False),
+            "blockResources": _boolean("block_resources", block_resources, default=False),
+            "waitForSelector": selector,
+            "geoCode": _country("geo_code", geo_code),
             "saveResult": True,
+            "tokenCap": _integer("token_cap", token_cap, 0),
+            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
+            "maxRetries": _integer("max_retries", max_retries, 0),
+            "screenshot": screenshot,
+            "cookies": _cookies(cookies),
         }
         return await _send(
             self.valves,
@@ -404,41 +427,48 @@ class Tools:
         self,
         url: str,
         browser_rendering: Optional[bool] = None,
-        timeout: Optional[int] = None,
-        geo_code: Optional[str] = None,
-        warm_start: Optional[bool] = None,
-        block_resources: Optional[bool] = None,
+        timeout: int = 300,
+        warm_start: bool = False,
+        block_resources: bool = False,
         wait_for_selector: Optional[str] = None,
+        geo_code: Optional[str] = None,
         max_age: int = 0,
         max_retries: Optional[int] = None,
+        token_cap: Optional[int] = None,
+        cookies: Optional[str] = None,
         __event_emitter__: EventEmitter = None,
     ) -> str:
-        """Retrieve a page as Markdown. Browser rendering is optional.
-        :param url: URL of the page to scrape. Must include the protocol (https://).
-        :param browser_rendering: Controls whether the page is loaded in a browser. Leave it out to load the page without a browser first and switch to a browser automatically if the request is blocked. Set true to always load the page in a browser, which JavaScript-heavy sites, SPAs, and pages that load content dynamically need. Set false to never use a browser.
-        :param timeout: Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for slow or complex pages. Defaults to 300.
-        :param geo_code: Two-letter country code to load the page from, such as us or gb. Defaults to the United States.
-        :param warm_start: Opens the site's home page first to warm the session before loading the target URL. Useful for sites that expect a normal browsing session before deeper pages.
-        :param block_resources: Blocks images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
-        :param wait_for_selector: Waits until a specific CSS selector or text appears on the page before returning it, such as #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page load.
-        :param max_age: Serves a cached result of the same request when it is newer than this age, in milliseconds, such as 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result costs the same tokens as the original scrape.
-        :param max_retries: Maximum number of retries for the request. Omit for no limit.
+        """Retrieve a page as clean Markdown. Browser rendering is optional.
+        :param url: Absolute HTTP or HTTPS URL of the page to process.
+        :param browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. wait_for_selector forces true.
+        :param timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+        :param warm_start: Warm up session before going directly to the target URL.
+        :param block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+        :param wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browser_rendering to true.
+        :param geo_code: Two-letter country code to load the page from, sent in lowercase.
+        :param max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+        :param max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+        :param token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+        :param cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
         """
-        timeout = _integer("timeout", timeout, 1, 330)
+        timeout = _integer("timeout", timeout, 1, 330, default=300)
+        selector = _text("wait_for_selector", wait_for_selector, 500)
         params = {
             "url": _page_url(url),
-            "browserRendering": _boolean("browser_rendering", browser_rendering),
-            "timeout": timeout,
-            "geoCode": _country("geo_code", geo_code),
-            "warmStart": _boolean("warm_start", warm_start),
-            "blockResources": _boolean("block_resources", block_resources),
-            "waitForSelector": _text("wait_for_selector", wait_for_selector, 500),
-            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
-            "maxRetries": _integer("max_retries", max_retries, 0),
             "markdown": True,
             "html": False,
             "screenshot": False,
+            "browserRendering": _browser_rendering(browser_rendering, selector is not None),
+            "timeout": timeout,
+            "warmStart": _boolean("warm_start", warm_start, default=False),
+            "blockResources": _boolean("block_resources", block_resources, default=False),
+            "waitForSelector": selector,
+            "geoCode": _country("geo_code", geo_code),
             "saveResult": True,
+            "tokenCap": _integer("token_cap", token_cap, 0),
+            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
+            "maxRetries": _integer("max_retries", max_retries, 0),
+            "cookies": _cookies(cookies),
         }
         return await _send(
             self.valves,
@@ -452,35 +482,41 @@ class Tools:
         self,
         url: str,
         screenshot: str = "full",
-        timeout: Optional[int] = None,
-        geo_code: Optional[str] = None,
+        timeout: int = 300,
         wait_for_selector: Optional[str] = None,
+        geo_code: Optional[str] = None,
         max_age: int = 0,
         max_retries: Optional[int] = None,
+        token_cap: Optional[int] = None,
+        cookies: Optional[str] = None,
         __event_emitter__: EventEmitter = None,
     ) -> str:
-        """Capture a base64 PNG screenshot of the full page, the top viewport, or a custom viewport size. Browser rendering is always enabled.
-        :param url: URL of the page to scrape. Must include the protocol (https://).
-        :param screenshot: Screenshot area: full captures the entire scroll height (the default), top captures the first viewport, and <width>x<height> sets the viewport size in pixels with an optional -<zoom> percent, such as 1280x800 or 1920x1080-75. Width and height range from 100 to 3840, zoom from 25 to 300. The image is a base64-encoded PNG.
-        :param timeout: Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for slow or complex pages. Defaults to 300.
-        :param geo_code: Two-letter country code to load the page from, such as us or gb. Defaults to the United States.
-        :param wait_for_selector: Waits until a specific CSS selector or text appears on the page before returning it, such as #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page load.
-        :param max_age: Serves a cached result of the same request when it is newer than this age, in milliseconds, such as 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result costs the same tokens as the original scrape.
-        :param max_retries: Maximum number of retries for the request. Omit for no limit.
+        """Capture a base64 PNG screenshot of the full page, the first viewport, or a custom viewport. Browser rendering is always enabled.
+        :param url: Absolute HTTP or HTTPS URL of the page to process.
+        :param screenshot: full (default) captures the entire scroll height, top captures the first viewport, or a custom size WIDTHxHEIGHT with optional -ZOOM, e.g. 1280x800 or 1920x1080-75. Width/height 100 to 3840, zoom 25 to 300.
+        :param timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+        :param wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browser_rendering to true.
+        :param geo_code: Two-letter country code to load the page from, sent in lowercase.
+        :param max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+        :param max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+        :param token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+        :param cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
         """
-        timeout = _integer("timeout", timeout, 1, 330)
+        timeout = _integer("timeout", timeout, 1, 330, default=300)
         params = {
             "url": _page_url(url),
             "screenshot": _screenshot(screenshot, default="full"),
-            "timeout": timeout,
-            "geoCode": _country("geo_code", geo_code),
-            "waitForSelector": _text("wait_for_selector", wait_for_selector, 500),
-            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
-            "maxRetries": _integer("max_retries", max_retries, 0),
-            "browserRendering": True,
             "html": False,
             "markdown": False,
+            "browserRendering": True,
+            "timeout": timeout,
+            "waitForSelector": _text("wait_for_selector", wait_for_selector, 500),
+            "geoCode": _country("geo_code", geo_code),
             "saveResult": True,
+            "tokenCap": _integer("token_cap", token_cap, 0),
+            "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
+            "maxRetries": _integer("max_retries", max_retries, 0),
+            "cookies": _cookies(cookies),
         }
         return await _send(
             self.valves,
@@ -494,7 +530,7 @@ class Tools:
         self, url: str, __event_emitter__: EventEmitter = None
     ) -> str:
         """Extract a website's colors, typography, logos, and social links as JSON.
-        :param url: URL of the page to scrape. Must include the protocol (https://).
+        :param url: Absolute HTTP or HTTPS URL of the page to process.
         """
         params = {"action": "brand-scraping", "url": _page_url(url), "bundle": "none"}
         return await _send(
@@ -504,51 +540,56 @@ class Tools:
     async def scrape_json(
         self,
         url: str,
-        prompt: Optional[str] = None,
+        prompt: str = DEFAULT_PROMPT,
         html: bool = True,
-        screenshot: bool = False,
         browser_rendering: Optional[bool] = None,
+        timeout: int = 300,
+        warm_start: bool = False,
+        block_resources: bool = False,
         wait_for_selector: Optional[str] = None,
-        warm_start: Optional[bool] = None,
-        block_resources: Optional[bool] = None,
-        timeout: Optional[int] = None,
         geo_code: Optional[str] = None,
         max_age: int = 0,
         max_retries: Optional[int] = None,
+        screenshot: bool = False,
+        token_cap: Optional[int] = None,
         __event_emitter__: EventEmitter = None,
     ) -> str:
-        """Extract structured JSON from a page using a natural-language prompt. Append Json Schema: and a JSON schema to shape the output.
-        :param url: URL of the page to scrape. Must include the protocol (https://).
-        :param prompt: Description of the data shape you want back, for example fields like title, price, and rating. The prompt only parses the scraped content; it cannot instruct the scraper itself. To shape the output with a JSON schema, append it to the prompt as a Json Schema: section. Defaults to "Extract all data as complete as possible."
-        :param html: Returns the raw HTML of the scraped page in the response. On by default; set false to leave it out.
-        :param screenshot: Captures a screenshot of the rendered page as a base64-encoded image. Useful for verifying what the scraper actually saw. Off by default.
-        :param browser_rendering: Controls whether the page is loaded in a browser. Leave it out to load the page without a browser first and switch to a browser automatically if the request is blocked. Set true to always load the page in a browser, which JavaScript-heavy sites, SPAs, and pages that load content dynamically need. Set false to never use a browser.
-        :param wait_for_selector: Waits until a specific CSS selector or text appears on the page before returning it, such as #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page load.
-        :param warm_start: Opens the site's home page first to warm the session before loading the target URL. Useful for sites that expect a normal browsing session before deeper pages.
-        :param block_resources: Blocks images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
-        :param timeout: Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for slow or complex pages. Defaults to 300.
-        :param geo_code: Two-letter country code to load the page from, such as us or gb. Defaults to the United States.
-        :param max_age: Serves a cached result of the same request when it is newer than this age, in milliseconds, such as 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result costs the same tokens as the original scrape.
-        :param max_retries: Maximum number of retries for the request. Omit for no limit.
+        """Extract structured JSON from a page using a natural-language prompt.
+        :param url: Absolute HTTP or HTTPS URL of the page to process.
+        :param prompt: Describe the data shape you want back (e.g. fields like title, price, rating). This prompt only parses the scraped content. It cannot instruct the scraper flow itself.
+        :param html: Whether to include the page HTML in the response.
+        :param browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. wait_for_selector forces true.
+        :param timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+        :param warm_start: Warm up session before going directly to the target URL.
+        :param block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+        :param wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browser_rendering to true.
+        :param geo_code: Two-letter country code to load the page from, sent in lowercase.
+        :param max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+        :param max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+        :param screenshot: Whether to include a base64 screenshot in the response.
+        :param token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
         """
-        if prompt is not None:
-            _text("prompt", prompt)  # Validated as non-blank; sent as written.
-        timeout = _integer("timeout", timeout, 1, 330)
+        if prompt is None:
+            prompt = DEFAULT_PROMPT
+        _text("prompt", prompt)  # Validated as non-blank; sent as written.
+        timeout = _integer("timeout", timeout, 1, 330, default=300)
+        selector = _text("wait_for_selector", wait_for_selector, 500)
         params = {
             "url": _page_url(url),
             "prompt": prompt,
+            "agent": "general",
             "html": _boolean("html", html, default=True),
-            "screenshot": _boolean("screenshot", screenshot, default=False),
-            "browserRendering": _boolean("browser_rendering", browser_rendering),
-            "waitForSelector": _text("wait_for_selector", wait_for_selector, 500),
-            "warmStart": _boolean("warm_start", warm_start),
-            "blockResources": _boolean("block_resources", block_resources),
+            "browserRendering": _browser_rendering(browser_rendering, selector is not None),
             "timeout": timeout,
+            "warmStart": _boolean("warm_start", warm_start, default=False),
+            "blockResources": _boolean("block_resources", block_resources, default=False),
+            "waitForSelector": selector,
             "geoCode": _country("geo_code", geo_code),
+            "saveResult": True,
+            "tokenCap": _integer("token_cap", token_cap, 0),
             "maxAge": _integer("max_age", max_age, 0, MAX_AGE_MS, default=0),
             "maxRetries": _integer("max_retries", max_retries, 0),
-            "saveResult": True,
-            "agent": "general",
+            "screenshot": _boolean("screenshot", screenshot, default=False),
         }
         label = f"Scrape JSON: {url}"
         deadline = _page_deadline(timeout)
@@ -556,11 +597,7 @@ class Tools:
         if len(get_url) <= MAX_GET_URL_LENGTH:
             return await _send(self.valves, __event_emitter__, label, get_url, deadline)
         # Too long for GET: url, prompt, and agent move to a POST body; the other values stay in the query.
-        body = {
-            key: params.pop(key)
-            for key in ("url", "prompt", "agent")
-            if params[key] is not None
-        }
+        body = {key: params.pop(key) for key in ("url", "prompt", "agent")}
         return await _send(
             self.valves,
             __event_emitter__,
@@ -575,13 +612,13 @@ class Tools:
         self,
         query: str,
         country: Optional[str] = None,
-        num_results: Optional[int] = None,
+        num_results: int = 10,
         __event_emitter__: EventEmitter = None,
     ) -> str:
         """Search the web and return ranked results with titles, URLs, descriptions, and sources.
-        :param query: The search query, from 1 to 1000 characters.
-        :param country: Two-letter country code to run the search from. Defaults to the United States.
-        :param num_results: How many results to return, from 10 to 100. The search may return fewer. Defaults to 10.
+        :param query: Search query text, trimmed before sending, containing 1 to 1000 characters.
+        :param country: Two-letter country code to search from, sent in lowercase.
+        :param num_results: Number of search results to request, as an integer from 10 to 100. Fewer results may be returned.
         """
         if query is None:
             raise ValueError("query must be a non-empty string")
@@ -590,7 +627,7 @@ class Tools:
             "action": "websearch",
             "query": query,
             "country": _country("country", country),
-            "numResults": _integer("num_results", num_results, 10, 100),
+            "numResults": _integer("num_results", num_results, 10, 100, default=10),
         }
         return await _send(
             self.valves, __event_emitter__, f"Web Search: {query}", _endpoint(params), 120

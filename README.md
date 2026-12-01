@@ -42,49 +42,59 @@ follow the [API Reference](https://docs.mrscraper.com/docs/api/overview):
 | Function | What it does |
 | --- | --- |
 | `status` | Return the raw account status API response without summarizing, redacting body fields, or adding calculated fields. |
-| `scrape_html` | Retrieve the raw HTML of a page. Browser rendering and a screenshot are optional. |
-| `scrape_markdown` | Retrieve a page as Markdown. Browser rendering is optional. |
-| `get_screenshot` | Capture a base64 PNG screenshot of the full page, the top viewport, or a custom viewport size. Browser rendering is always enabled. |
+| `scrape_html` | Retrieve the raw HTML of a page. Browser rendering is optional. |
+| `scrape_markdown` | Retrieve a page as clean Markdown. Browser rendering is optional. |
+| `get_screenshot` | Capture a base64 PNG screenshot of the full page, the first viewport, or a custom viewport. Browser rendering is always enabled. |
 | `scrape_brand` | Extract a website's colors, typography, logos, and social links as JSON. |
-| `scrape_json` | Extract structured JSON from a page using a natural-language prompt. Append Json Schema: and a JSON schema to shape the output. |
+| `scrape_json` | Extract structured JSON from a page using a natural-language prompt. |
 | `web_search` | Search the web and return ranked results with titles, URLs, descriptions, and sources. |
 
 Parameters (`status` takes none, and `scrape_brand` takes only `url`). A
-parameter the model leaves out (or sets to null) without a default here is not
-sent, so the API's own default applies:
+parameter with a default is always sent: Open WebUI shows the default in the
+tool's spec, and the default is sent when the model leaves the parameter out
+or sets it to null. A parameter without a default is sent only when the model
+sets it:
 
 | Parameter | Functions | Default | Description |
 | --- | --- | --- | --- |
-| `url` | all but `status` and `web_search` | Required | URL of the page to scrape. Must include the protocol (https://). |
-| `browser_rendering` | `scrape_html`, `scrape_markdown`, `scrape_json` | Not sent | Controls whether the page is loaded in a browser. Leave it out to load the page without a browser first and switch to a browser automatically if the request is blocked. Set true to always load the page in a browser, which JavaScript-heavy sites, SPAs, and pages that load content dynamically need. Set false to never use a browser. |
-| `timeout` | `scrape_html`, `scrape_markdown`, `get_screenshot`, `scrape_json` | Not sent | Maximum seconds to wait for the scrape before the request times out, from 1 to 330. Increase for slow or complex pages. Defaults to 300. |
-| `warm_start` | `scrape_html`, `scrape_markdown`, `scrape_json` | Not sent | Opens the site's home page first to warm the session before loading the target URL. Useful for sites that expect a normal browsing session before deeper pages. |
-| `block_resources` | `scrape_html`, `scrape_markdown`, `scrape_json` | Not sent | Blocks images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage. |
-| `wait_for_selector` | `scrape_html`, `scrape_markdown`, `get_screenshot`, `scrape_json` | Not sent | Waits until a specific CSS selector or text appears on the page before returning it, such as #results. Up to 500 characters. Useful for content that loads asynchronously after the initial page load. |
-| `geo_code` | same four | Not sent | Two-letter country code to load the page from, such as us or gb. Defaults to the United States. |
-| `max_age` | same four | `0` | Serves a cached result of the same request when it is newer than this age, in milliseconds, such as 86400000 for 1 day. Up to 604800000 (7 days). 0, the default, always scrapes fresh. A cached result costs the same tokens as the original scrape. |
-| `max_retries` | same four | Not sent | Maximum number of retries for the request. Omit for no limit. |
-| `screenshot` | `scrape_html` | Not sent | Also captures a screenshot of the rendered page as a base64-encoded PNG: full captures the entire scroll height, top captures the first viewport, and <width>x<height> sets the viewport size in pixels with an optional -<zoom> percent, such as 1280x800 or 1920x1080-75. Width and height range from 100 to 3840, zoom from 25 to 300. Setting it forces browser rendering. Leave it out for no screenshot. |
-| `screenshot` | `get_screenshot` | `"full"` | Screenshot area: full captures the entire scroll height (the default), top captures the first viewport, and <width>x<height> sets the viewport size in pixels with an optional -<zoom> percent, such as 1280x800 or 1920x1080-75. Width and height range from 100 to 3840, zoom from 25 to 300. The image is a base64-encoded PNG. |
-| `screenshot` | `scrape_json` | `false` | Captures a screenshot of the rendered page as a base64-encoded image. Useful for verifying what the scraper actually saw. Off by default. |
-| `html` | `scrape_json` | `true` | Returns the raw HTML of the scraped page in the response. On by default; set false to leave it out. |
-| `prompt` | `scrape_json` | Not sent | Description of the data shape you want back, for example fields like title, price, and rating. The prompt only parses the scraped content; it cannot instruct the scraper itself. To shape the output with a JSON schema, append it to the prompt as a Json Schema: section. Defaults to "Extract all data as complete as possible." |
-| `query` | `web_search` | Required | The search query, from 1 to 1000 characters. |
-| `country` | `web_search` | Not sent | Two-letter country code to run the search from. Defaults to the United States. |
-| `num_results` | `web_search` | Not sent | How many results to return, from 10 to 100. The search may return fewer. Defaults to 10. |
+| `url` | all but `status` and `web_search` | Required | Absolute HTTP or HTTPS URL of the page to process. |
+| `browser_rendering` | `scrape_html`, `scrape_markdown`, `scrape_json` | Not sent | Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. wait_for_selector forces true. |
+| `timeout` | `scrape_html`, `scrape_markdown`, `get_screenshot`, `scrape_json` | `300` | Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages. |
+| `warm_start` | `scrape_html`, `scrape_markdown`, `scrape_json` | `false` | Warm up session before going directly to the target URL. |
+| `block_resources` | `scrape_html`, `scrape_markdown`, `scrape_json` | `false` | Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage. |
+| `wait_for_selector` | `scrape_html`, `scrape_markdown`, `get_screenshot`, `scrape_json` | Not sent | Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browser_rendering to true. |
+| `geo_code` | same four | Not sent | Two-letter country code to load the page from, sent in lowercase. |
+| `max_age` | same four | `0` | Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape. |
+| `max_retries` | same four | Not sent | Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit. |
+| `screenshot` | `scrape_html` | `false` | Capture a screenshot too (forces browser rendering). Set to true to include a screenshot, or false (default) for none. |
+| `screenshot` | `get_screenshot` | `"full"` | full (default) captures the entire scroll height, top captures the first viewport, or a custom size WIDTHxHEIGHT with optional -ZOOM, e.g. 1280x800 or 1920x1080-75. Width/height 100 to 3840, zoom 25 to 300. |
+| `screenshot` | `scrape_json` | `false` | Whether to include a base64 screenshot in the response. |
+| `token_cap` | same four | Not sent | Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit. |
+| `cookies` | `scrape_html`, `scrape_markdown`, `get_screenshot` | Not sent | Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache. |
+| `prompt` | `scrape_json` | `"Extract all data as complete as possible."` | Describe the data shape you want back (e.g. fields like title, price, rating). This prompt only parses the scraped content. It cannot instruct the scraper flow itself. |
+| `html` | `scrape_json` | `true` | Whether to include the page HTML in the response. |
+| `query` | `web_search` | Required | Search query text, trimmed before sending, containing 1 to 1000 characters. |
+| `country` | `web_search` | Not sent | Two-letter country code to search from, sent in lowercase. |
+| `num_results` | `web_search` | `10` | Number of search results to request, as an integer from 10 to 100. Fewer results may be returned. |
 
-Every request of the four page functions also sends `saveResult=true`, and
-each function sends its fixed values: `html=true&markdown=false` for
+Each function adds its fixed values: `html=true&markdown=false` for
 `scrape_html`, `markdown=true&html=false&screenshot=false` for
-`scrape_markdown`, `browserRendering=true&html=false&markdown=false` for
+`scrape_markdown`, `html=false&markdown=false&browserRendering=true` for
 `get_screenshot`, `agent=general` for `scrape_json`,
 `action=brand-scraping&bundle=none` for `scrape_brand`, and `action=websearch`
-for `web_search`. For example, `scrape_html` with only a `url` sends
-`GET https://api.mrscraper.com/?url=https%3A%2F%2Fexample.com&maxAge=0&html=true&markdown=false&saveResult=true`.
-Country codes are sent in lowercase. `scrape_json` switches to a POST (with
-`url`, `prompt`, and `agent` in the body) when its URL would exceed 8,000
-characters. The page functions wait for `timeout` (300 seconds when not set)
-plus 30 seconds; `scrape_brand` and `web_search` wait 120 seconds.
+for `web_search`. The four page functions also send `saveResult=true`. Query
+fields go in the order of MrScraper's Standard Service Reference; for example,
+`scrape_html` with only a `url` sends
+`GET https://api.mrscraper.com/?url=https%3A%2F%2Fexample.com&html=true&markdown=false&timeout=300&warmStart=false&blockResources=false&saveResult=true&maxAge=0&screenshot=false`.
+
+`browser_rendering` is sent as set, and as `true` whenever `wait_for_selector`
+is set or, on `scrape_html`, `screenshot` is true; `scrape_html` with
+`screenshot` true returns JSON with `html` and `screenshot`. Country codes are
+sent in lowercase, and `cookies` as given (query-encoded, for example
+`cookies=cookie_name%3Dvalue`). `scrape_json` switches to a POST (with `url`,
+`prompt`, and `agent` in the body) when its URL would exceed 8,000 characters.
+The page functions wait for `timeout` plus 30 seconds (330 seconds by
+default); `scrape_brand` and `web_search` wait 120 seconds.
 
 Each function returns the response envelope as JSON text: `status_code`,
 `data` (the API response body), `headers` (credential headers removed), and
@@ -99,9 +109,10 @@ receive them whole.
 
 ## Data and permissions
 
-Target URLs, search queries, and request options are sent to MrScraper's API,
-and the six scraping and search functions use tokens from your MrScraper plan.
-Results of the four page functions are also saved to your MrScraper dashboard.
+Target URLs, search queries, and request options are sent to MrScraper's API
+(any `cookies` go on to the target site), and the six scraping and search
+functions use tokens from your MrScraper plan. Results of the four page
+functions are also saved to your MrScraper dashboard.
 Use them only for public or otherwise authorized content. See the
 [Privacy Policy](https://mrscraper.com/privacy-policy) and
 [Acceptable Use Policy](https://mrscraper.com/acceptable-use-policy).
